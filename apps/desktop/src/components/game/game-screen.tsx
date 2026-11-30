@@ -15,6 +15,7 @@ import { GameUpdatedBanner } from "@/components/game/game-updated-banner";
 import { LoaderProblemBanner } from "@/components/game/loader-problem-banner";
 import { GameVersion } from "@/components/game/game-version";
 import { MissingModsBanner } from "@/components/game/missing-mods-banner";
+import { ModConfigs } from "@/components/game/mod-config";
 import { GameSwitcher } from "@/components/game/game-switcher";
 import { MyMods } from "@/components/game/my-mods";
 import { NexusConnect } from "@/components/game/nexus-connect";
@@ -29,7 +30,7 @@ import { type SteamGame, gameSubtitle } from "@/lib/engine";
 import { findGame, rememberGame } from "@/lib/games-store";
 import { useInstalled } from "@/lib/installs";
 
-type Tab = "discover" | "mine";
+type Tab = "discover" | "mine" | "config";
 
 // Coming back from a mod's page rebuilds the screen: each game keeps the
 // tab it was left on until the app closes.
@@ -48,6 +49,8 @@ export function GameScreen() {
 	// both at once.
 	const heroPlay = useRef<HTMLDivElement>(null);
 	const heroPlayVisible = useVisible(heroPlay, game);
+	// BepInEx mods write their settings to files the Config tab edits.
+	const hasConfig = game?.profile?.loader === "bepinex";
 	const tabs: { value: Tab; label: ReactNode }[] = [
 		{ value: "discover", label: "Discover" },
 		{
@@ -63,6 +66,7 @@ export function GameScreen() {
 				</span>
 			),
 		},
+		...(hasConfig ? [{ value: "config" as const, label: "Config" }] : []),
 	];
 
 	const openTab = (next: Tab) => {
@@ -162,7 +166,9 @@ export function GameScreen() {
 						</div>
 
 						<div className="mt-6 animate-fade-up [animation-delay:160ms]">
-							{tab === "discover" ? (
+							{tab === "config" && hasConfig ? (
+								<ModConfigs game={game} />
+							) : tab === "discover" ? (
 								<>
 									{game.profile.nexus && <NexusConnect />}
 									<Discover community={game.profile.community} appId={game.appId} />

@@ -4,6 +4,12 @@ All notable changes to Unalia Mod Manager. The format follows [Keep a Changelog]
 
 ## [Unreleased]
 
+Thanks to Chair6798 for the feedback behind the Config tab.
+
+### Added
+
+- BepInEx games: a Config tab to change your mods' settings without opening their files. Each setting shows its description and the right field (switch, number, list, text), with a way back to its default. Most mods write their settings file the first time the game runs with them.
+
 ## [0.1.13] - 2026-11-25
 
 ### Fixed

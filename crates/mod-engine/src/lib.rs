@@ -14,6 +14,7 @@ pub mod health;
 pub mod ini;
 pub mod installer;
 pub mod launch;
+pub mod mod_config;
 pub mod loaders;
 pub mod resolver;
 pub mod sources;

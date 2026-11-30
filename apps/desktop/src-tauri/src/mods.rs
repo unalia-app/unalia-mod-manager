@@ -16,6 +16,7 @@ use mod_engine::installer::{
     self, InstallError, Installer, NexusFile, NexusInstall, Paths, Progress, Target, UpdateCheck,
 };
 use mod_engine::launch::{self, LaunchTarget, PendingOp, ProcessWatcher};
+use mod_engine::mod_config;
 use mod_engine::sources::SourceError;
 use mod_engine::sources::nexus::{self as nexus_source, Account, NxmLink, Requirement};
 use mod_engine::sources::nexus_oauth::{OAuth, Session, Tokens};
@@ -1295,6 +1296,46 @@ pub async fn delete_mod_profile(mods: State<'_, Mods>, app_id: u32, name: String
     let _fetching = mods.fetching.lock().await;
     let mut state = mods.state.lock().await;
     installer::delete_profile(&mut state, &mods.paths, &game_key(app_id), &name).map_err(|e| error_message(&e))
+}
+
+// ------------------------------------------------- mod settings
+
+/// Settings files of a BepInEx game's mods.
+#[tauri::command]
+pub async fn mod_configs(library: State<'_, Library>, app_id: u32) -> Result<Vec<mod_config::ConfigFile>, String> {
+    let game = library.game(app_id).ok_or(UNKNOWN_GAME)?;
+    mod_config::list(&game.dir).map_err(|e| error_message(&e))
+}
+
+#[tauri::command]
+pub async fn read_mod_config(
+    library: State<'_, Library>,
+    app_id: u32,
+    name: String,
+) -> Result<mod_config::Config, String> {
+    let game = library.game(app_id).ok_or(UNKNOWN_GAME)?;
+    mod_config::read(&game.dir, &name).map_err(|e| error_message(&e))
+}
+
+/// A running game would write its own values over the change: it waits for
+/// the game to close.
+#[tauri::command]
+pub async fn set_mod_config(
+    library: State<'_, Library>,
+    mods: State<'_, Mods>,
+    app_id: u32,
+    name: String,
+    section: String,
+    key: String,
+    value: String,
+) -> Result<mod_config::Setting, String> {
+    let game = library.game(app_id).ok_or(UNKNOWN_GAME)?;
+    if mods.is_running(app_id, &game) {
+        return Err(close_first(&game));
+    }
+    // An install could be placing the same file.
+    let _state = mods.state.lock().await;
+    mod_config::set(&game.dir, &name, &section, &key, &value).map_err(|e| error_message(&e))
 }
 
 // ------------------------------------------------- game reinstalled or gone

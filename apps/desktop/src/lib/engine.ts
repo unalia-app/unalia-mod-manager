@@ -417,6 +417,46 @@ export function deleteModProfile(appId: number, name: string): Promise<ModProfil
 	return invoke("delete_mod_profile", { appId, name });
 }
 
+// Mod settings (engine: mod_config): the `.cfg` files of BepInEx mods.
+
+/** `plugin`: name of the mod that wrote it, from the file's first line. */
+export type ConfigFile = { name: string; plugin: string | null; version: string | null };
+
+export type ConfigKind =
+	| { type: "toggle" }
+	| { type: "number"; integer: boolean; min: number | null; max: number | null }
+	/** `several`: values separated by commas (flags). */
+	| { type: "choice"; values: string[]; several: boolean }
+	| { type: "text" };
+
+export type ConfigSetting = { key: string; value: string; description: string; default: string | null; kind: ConfigKind };
+
+export type ModConfig = ConfigFile & { sections: { name: string; settings: ConfigSetting[] }[] };
+
+/** Name of a file in the list: its plugin, or the file name. */
+export function configLabel(file: ConfigFile): string {
+	return file.plugin ?? file.name.replace(/\.cfg$/i, "");
+}
+
+export function modConfigs(appId: number): Promise<ConfigFile[]> {
+	return invoke("mod_configs", { appId });
+}
+
+export function readModConfig(appId: number, name: string): Promise<ModConfig> {
+	return invoke("read_mod_config", { appId, name });
+}
+
+/** Refused while the game runs. Returns the setting as written. */
+export function setModConfig(
+	appId: number,
+	name: string,
+	section: string,
+	key: string,
+	value: string,
+): Promise<ConfigSetting> {
+	return invoke("set_mod_config", { appId, name, section, key, value });
+}
+
 export function uninstallMod(appId: number, modId: string): Promise<Outcome<null>> {
 	return invoke("uninstall_mod", { appId, modId });
 }
