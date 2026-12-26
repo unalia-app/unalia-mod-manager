@@ -4,6 +4,8 @@ All notable changes to Unalia Mod Manager. The format follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.1.14] - 2026-12-26
+
 Thanks to Chair6798 for the feedback behind the Config tab, your own mods and the Open folder button.
 
 ### Added
