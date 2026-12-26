@@ -4,11 +4,13 @@ All notable changes to Unalia Mod Manager. The format follows [Keep a Changelog]
 
 ## [Unreleased]
 
-Thanks to Chair6798 for the feedback behind the Config tab.
+Thanks to Chair6798 for the feedback behind the Config tab, your own mods and the Open folder button.
 
 ### Added
 
 - BepInEx games: a Config tab to change your mods' settings without opening their files. Each setting shows its description and the right field (switch, number, list, text), with a way back to its default. Most mods write their settings file the first time the game runs with them.
+- Thunderstore games: install your own mods. Drop a mod's archive or a plugin's `.dll` on the game, or use Add from file in My Mods. The loader comes with it if the game doesn't have it yet, and a new build added under the same name updates the mod, with the previous one kept to go back to.
+- My Mods: an Open folder button, to the `BepInEx/plugins` folder of BepInEx games or to the game's folder.
 
 ## [0.1.13] - 2026-11-25
 

@@ -1,5 +1,6 @@
-//! Install from an archive the player already has (Nexus games).
+//! Install from a file the player already has.
 //!
+//! **Nexus games.**
 //! A file downloaded from a Nexus page keeps its name
 //! (`Cool HUD 5000 1.2 2026-11-03T21-03Z 8TxGunSsn.zip`, or before
 //! `Cool HUD-5000-1-2-1790000000.zip`): the mod's id gives its page, the
@@ -7,8 +8,14 @@
 //! Nexus file, from the cache instead of the network, and keeps its updates.
 //!
 //! Any other archive is tracked under its own name, without a page or
-//! updates. Either way the player's file stays where it is: Unalia works on
-//! a copy.
+//! updates.
+//!
+//! **Thunderstore games.** A mod's archive, or a lone file (a plugin's
+//! `.dll`), placed by the game's rules, with the loader if it is missing.
+//! The same file name added again is a new version of the same mod: the
+//! previous one is kept, to go back to it.
+//!
+//! Either way the player's file stays where it is: Unalia works on a copy.
 
 use std::fs;
 use std::path::Path;
@@ -17,16 +24,18 @@ use std::time::UNIX_EPOCH;
 use serde::Serialize;
 
 use super::nexus::{Adapter, NexusInstall, Stored, file_version, linked_files};
-use super::{InstallError, Installer, NexusFile, Package, Progress, Target};
+use super::{InstallError, Installer, NexusFile, NotAMod, Package, Progress, Target, installed_of, package_key};
 use crate::download;
 use crate::games::GameProfile;
+use crate::resolver::PlanStep;
+use crate::sources::{ModSource, SearchQuery, Sort};
 use crate::loaders::framework::Framework;
 use crate::sources::github::GitHub;
 use crate::sources::nexus::{ModInfo, Nexus, iso_date, mod_key};
-use crate::state::State;
+use crate::state::{InstalledMod, State};
 
 /// Value of `InstalledMod::source` for a mod that isn't on any source.
-const FILE_SOURCE: &str = "file";
+pub(super) const FILE_SOURCE: &str = "file";
 
 /// Numbers tried as the mod's id in a file name (the version has some too).
 const ID_CANDIDATES: usize = 2;
@@ -116,18 +125,7 @@ impl Installer<'_, Nexus> {
                 .await;
         }
 
-        // The date stands for the version, the hash keeps two archives of
-        // the same day apart.
-        let owned = path.to_owned();
-        let sha256 = tokio::task::spawn_blocking(move || download::sha256_file(&owned))
-            .await
-            .map_err(|e| InstallError::Io(std::io::Error::other(e)))??;
-        let hash = u32::from_str_radix(&sha256[..8], 16).unwrap_or_default();
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |at| at.as_secs() as i64);
+        let (modified, hash, _) = version_of(path, &metadata).await?;
         let version = iso_date(modified)[..10].to_owned();
         if !self.cached(target.game, &file.mod_id, &version, Some(hash)) {
             self.take_copy(path, &file.mod_id, &version, Some(hash)).await?;
@@ -205,6 +203,117 @@ impl Installer<'_, Nexus> {
         None
     }
 
+}
+
+impl<S: ModSource> Installer<'_, S> {
+    /// Installs a file of the player's in a Thunderstore game, and the
+    /// loader if the game doesn't have it yet. Returns the game's mods.
+    pub async fn install_own_file(
+        &self,
+        state: &mut State,
+        target: &Target<'_>,
+        path: &Path,
+        mut on_progress: impl FnMut(Progress),
+    ) -> Result<Vec<InstalledMod>, InstallError> {
+        on_progress(Progress::Resolving);
+        let file = unknown_file(path);
+        let metadata = fs::metadata(path).map_err(|_| InstallError::NoFile(file.name.clone()))?;
+        if !metadata.is_file() {
+            return Err(InstallError::NoFile(file.name));
+        }
+        // A lone program or script isn't a mod: Unalia never runs one.
+        let lone = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        if let Some(kind) = lone.filter(|_| !is_archive(path)).and_then(|n| NotAMod::of(&[n])) {
+            return Err(InstallError::NotAMod { name: file.name, kind });
+        }
+        // To the minute: a plugin's author rebuilds it several times a day.
+        let (modified, hash, sha256) = version_of(path, &metadata).await?;
+        let version = format!("{}Z", &iso_date(modified)[..16]);
+        let package = Package {
+            connections: None,
+            id: file.mod_id,
+            name: file.name,
+            author: String::new(),
+            version,
+            icon_url: None,
+            adult: false,
+            download_url: String::new(),
+            sha256: None,
+            file_id: Some(hash),
+        };
+        if !self.cached(target.game, &package.id, &package.version, package.file_id) {
+            if is_archive(path) {
+                self.take_copy(path, &package.id, &package.version, package.file_id)
+                    .await?;
+            } else {
+                self.store_lone_file(target, &package, path, &sha256).await?;
+            }
+        }
+
+        let existing = state.list(target.game)?;
+        let installed = installed_of(&existing);
+        let steps: Vec<PlanStep> = match installed.loader {
+            Some(_) => Vec::new(),
+            None => {
+                let loader = self
+                    .community_loader(target.community)
+                    .await
+                    .ok_or(InstallError::NoLoader)?;
+                self.plan(&installed, target, &loader).await?.steps
+            }
+        };
+        let mod_id = package.id.clone();
+        self.run_plan(state, target, &existing, &steps, Some(package), &mod_id, on_progress)
+            .await
+    }
+
+    /// A file that isn't an archive goes to the storage as it is, alone in
+    /// its package.
+    async fn store_lone_file(
+        &self,
+        target: &Target<'_>,
+        package: &Package,
+        path: &Path,
+        sha256: &str,
+    ) -> Result<(), InstallError> {
+        let store = self.paths.store();
+        let key = package_key(target.game, &package.id, &package.version, package.file_id);
+        let name = path
+            .file_name()
+            .map(|n| n.to_owned())
+            .ok_or_else(|| InstallError::NoFile(package.name.clone()))?;
+        let (from, sha256) = (path.to_owned(), sha256.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let scratch = store.scratch()?;
+            fs::copy(&from, scratch.join(name))?;
+            store.ingest(&key, &scratch, &sha256).map(|_| ())
+        })
+        .await
+        .map_err(|e| InstallError::Io(std::io::Error::other(e)))??;
+        Ok(())
+    }
+
+    /// The loader package of a community: among its most downloaded
+    /// packages (everyone depends on it), the first the schema lists as a
+    /// pack of its loader. Several packs exist for one loader (BepInEx's
+    /// own, one made for a game): this is the one the game's mods use. One
+    /// request, the API limits them.
+    async fn community_loader(&self, community: &str) -> Option<String> {
+        let catalog = self.catalog?;
+        let loader = &catalog.by_community(community)?.loader;
+        let query = SearchQuery {
+            sort: Sort::Downloads,
+            page: 1,
+            include_libraries: true,
+            ..SearchQuery::default()
+        };
+        let top = self.source.search(community, &query).await.ok()?;
+        top.items
+            .into_iter()
+            .map(|m| m.id)
+            .find(|id| catalog.loader_package(id).is_some_and(|p| &p.loader == loader))
+    }
+
     /// Puts a copy of `path` in the download cache: the install takes it
     /// from there, and removes it once stored.
     async fn take_copy(
@@ -227,6 +336,36 @@ impl Installer<'_, Nexus> {
         .map_err(|e| InstallError::Io(std::io::Error::other(e)))??;
         Ok(())
     }
+}
+
+/// The file's date stands for its version, the hash keeps two files of the
+/// same date apart. Returns the date (seconds since the Unix epoch), the
+/// hash and the file's SHA-256.
+async fn version_of(path: &Path, metadata: &fs::Metadata) -> Result<(i64, u32, String), InstallError> {
+    let owned = path.to_owned();
+    let sha256 = tokio::task::spawn_blocking(move || download::sha256_file(&owned))
+        .await
+        .map_err(|e| InstallError::Io(std::io::Error::other(e)))??;
+    let hash = u32::from_str_radix(&sha256[..8], 16).unwrap_or_default();
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |at| at.as_secs() as i64);
+    Ok((modified, hash, sha256))
+}
+
+/// `.zip`, `.7z` or `.rar`: unpacked. Anything else is the mod itself.
+fn is_archive(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["zip", "7z", "rar"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// What a file of the player's will be installed as, when no source knows
+/// it.
+pub fn local_file(path: &Path) -> LocalFile {
+    unknown_file(path)
 }
 
 /// An archive that isn't on Nexus, tracked under its own name.

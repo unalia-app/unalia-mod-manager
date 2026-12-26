@@ -38,7 +38,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { progressDetail, progressLabel } from "@/components/mod/install-button";
 import { ModNeeds } from "@/components/mod/mod-needs";
 import { uninstallManyWithUndo, uninstallWithUndo } from "@/components/mod/uninstall";
-import { AddFileButton } from "@/components/game/add-file";
+import { AddFileButton, OpenFolderButton } from "@/components/game/add-file";
 import { ProfilePicker } from "@/components/game/mod-profiles";
 import { ImportButton, ShareButton } from "@/components/game/share-mods";
 import { Marquee } from "@/components/marquee";
@@ -167,7 +167,7 @@ export function MyMods({ game, onDiscover }: { game: SteamGame; onDiscover: () =
 							</Button>
 							{/* A friend's list: the quickest way to play together. */}
 							<ImportButton game={game} mods={mods} variant="secondary" />
-							{game.profile?.nexus && <AddFileButton appId={appId} variant="secondary" />}
+							<AddFileButton appId={appId} plugins={!game.profile?.nexus} variant="secondary" />
 						</div>
 					}
 				>
@@ -258,7 +258,8 @@ export function MyMods({ game, onDiscover }: { game: SteamGame; onDiscover: () =
 					>
 						{updatable.length > 0 ? `Update all (${updatable.length})` : "Update all"}
 					</Button>
-					{game.profile?.nexus && <AddFileButton appId={appId} />}
+					<AddFileButton appId={appId} plugins={!game.profile?.nexus} />
+					<OpenFolderButton appId={appId} />
 					<ImportButton game={game} mods={mods} />
 					<ShareButton game={game} mods={mods} />
 				</div>
@@ -778,7 +779,14 @@ function VersionPicker({
 	return (
 		// Long versions (`v3.0.1-1183-gcdbc0b66-r2`) are cut: the tooltip has them whole.
 		<span title={`${versionLabel(m.version)}: go back to a version you had before, without downloading it again`}>
-			<Select value={m.package} onValueChange={choose} onOpenChange={onOpenChange} disabled={busy} className="w-28">
+			<Select
+				value={m.package}
+				onValueChange={choose}
+				onOpenChange={onOpenChange}
+				disabled={busy}
+				// A file of the player's has a date and time for version.
+				className={isLocalFile(m.id) ? "w-32" : "w-28"}
+			>
 				<SelectTrigger className="h-7 px-2.5 py-0 font-mono text-[11px]">
 					<SelectValue className="min-w-0 truncate" />
 				</SelectTrigger>
@@ -799,10 +807,14 @@ function VersionPicker({
 
 /**
  * Readable version: `v1.4`, but a date as is (old Nexus file without a
- * number, installed for an older version of the game).
+ * number, installed for an older version of the game), and the local time
+ * of a file of the player's (`2026-12-26T21:04Z`).
  */
 function versionLabel(version: string): string {
 	if (!version) return "";
+	if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$/.test(version)) {
+		return new Date(version).toLocaleString("en", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+	}
 	return /^\d{4}-\d{2}-\d{2}$/.test(version) ? version : `v${version}`;
 }
 

@@ -417,6 +417,11 @@ export function deleteModProfile(appId: number, name: string): Promise<ModProfil
 	return invoke("delete_mod_profile", { appId, name });
 }
 
+/** `BepInEx/plugins` once BepInEx is there, else the game's folder. */
+export function openModsFolder(appId: number): Promise<void> {
+	return invoke("open_mods_folder", { appId });
+}
+
 // Mod settings (engine: mod_config): the `.cfg` files of BepInEx mods.
 
 /** `plugin`: name of the mod that wrote it, from the file's first line. */

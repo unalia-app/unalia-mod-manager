@@ -75,7 +75,7 @@ export function GameScreen() {
 	};
 
 	// A file dropped anywhere on the game: My mods shows its install.
-	const dropping = useFileDrop(appId, !!game?.moddable && !!game.profile?.nexus, () => openTab("mine"));
+	const dropping = useFileDrop(appId, !!game?.moddable, !game?.profile?.nexus, () => openTab("mine"));
 
 	useEffect(() => {
 		setGame(undefined);

@@ -477,7 +477,9 @@ pub async fn check_updates(
         )
         .await);
     }
-    // Each mod is checked on the source it came from.
+    // Each mod is checked on the source it came from. A file of the player's
+    // has none.
+    installed.retain(|m| m.source != "file");
     let (hexium, thunderstore): (Vec<InstalledMod>, Vec<InstalledMod>) =
         installed.into_iter().partition(|m| m.source == "hexium");
     let (mut check, from_hexium) = tokio::join!(
@@ -586,6 +588,9 @@ pub async fn identify_file(
     path: PathBuf,
 ) -> Result<installer::LocalFile, String> {
     let game = library.game(app_id).ok_or(UNKNOWN_GAME)?;
+    if game.profile.nexus.is_none() {
+        return Ok(installer::local_file(&path));
+    }
     let installer = Installer {
         source: &catalog.nexus,
         catalog: None,
@@ -596,9 +601,9 @@ pub async fn identify_file(
     Ok(installer.identify_file(&game.profile, &path).await)
 }
 
-/// Installs an archive of the player's, in a Nexus game. Like any Nexus
-/// install, it waits for the game to close. Progress comes through the
-/// `install-progress` event.
+/// Installs a file of the player's: an archive in a Nexus game, an archive
+/// or a lone plugin (`.dll`) in a Thunderstore game. Refused while the game
+/// runs. Progress comes through the `install-progress` event.
 #[tauri::command]
 pub async fn install_file(
     app: AppHandle,
@@ -610,11 +615,15 @@ pub async fn install_file(
     variant: Option<String>,
 ) -> Result<Outcome<Vec<InstalledMod>>, String> {
     let game = library.game(app_id).ok_or(UNKNOWN_GAME)?;
-    if game.profile.nexus.is_none() {
-        return Err("Mods for this game install from Discover.".into());
-    }
     if mods.is_running(app_id, &game) {
         return Err(close_first(&game));
+    }
+    if game.profile.nexus.is_none() {
+        return match run_own_file_install(&app, app_id, &game, &mod_id, &path).await {
+            Ok(value) => Ok(Outcome::Done { value }),
+            Err(InstallError::Cancelled) => Ok(Outcome::Cancelled),
+            Err(error) => Err(error_message(&error)),
+        };
     }
     let catalog = app.state::<Catalog>();
     let cancel = mods.begin(app_id, &mod_id);
@@ -737,6 +746,43 @@ async fn run_install(
     };
     mods.end(app_id, mod_id);
     settle_download(&mods, app_id, mod_id, result.as_ref().err());
+    result
+}
+
+/// A file of the player's in a Thunderstore game, with the loader if it is
+/// missing (from Thunderstore).
+async fn run_own_file_install(
+    app: &AppHandle,
+    app_id: u32,
+    game: &KnownGame,
+    mod_id: &str,
+    path: &Path,
+) -> Result<Vec<InstalledMod>, InstallError> {
+    let catalog = app.state::<Catalog>();
+    let mods = app.state::<Mods>();
+    let games_catalog = catalog.games(app).await;
+    let cancel = mods.begin(app_id, mod_id);
+    let installer = Installer {
+        source: &catalog.repository(None),
+        catalog: games_catalog.as_deref(),
+        client: &catalog.client,
+        paths: &mods.paths,
+        cancel: Some(&cancel),
+    };
+    let key = game_key(app_id);
+    let target = Target {
+        game: &key,
+        game_dir: &game.dir,
+        community: &game.community,
+    };
+    let result = {
+        let _fetching = mods.fetching.lock().await;
+        let mut state = mods.state.lock().await;
+        installer
+            .install_own_file(&mut state, &target, path, progress_emitter(app, app_id, mod_id))
+            .await
+    };
+    mods.end(app_id, mod_id);
     result
 }
 
@@ -1299,6 +1345,19 @@ pub async fn delete_mod_profile(mods: State<'_, Mods>, app_id: u32, name: String
 }
 
 // ------------------------------------------------- mod settings
+
+/// Opens the game's mods folder in the file explorer: `BepInEx/plugins` once
+/// BepInEx is there, else the game's folder.
+#[tauri::command]
+pub fn open_mods_folder(app: AppHandle, library: State<'_, Library>, app_id: u32) -> Result<(), String> {
+    let game = library.game(app_id).ok_or(UNKNOWN_GAME)?;
+    let plugins = game.dir.join("BepInEx").join("plugins");
+    let dir = if plugins.is_dir() { plugins } else { game.dir };
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(crate::support::logged)
+}
+
 
 /// Settings files of a BepInEx game's mods.
 #[tauri::command]

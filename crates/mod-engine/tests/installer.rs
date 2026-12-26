@@ -1356,3 +1356,148 @@ async fn resetting_a_game_clears_mods_from_unalia_and_other_tools() {
     assert!(w.state.list(game).unwrap().is_empty());
     assert_eq!(installer::storage_size(&w.paths, game), 0);
 }
+
+// ------------------------------------------------- the player's own files
+
+impl World {
+    async fn install_own(&mut self, path: &Path) -> Result<Vec<mod_engine::state::InstalledMod>, InstallError> {
+        let installer = Installer {
+            source: &self.source,
+            catalog: Some(&self.catalog),
+            client: &self.client,
+            paths: &self.paths,
+            cancel: None,
+        };
+        let target = Target {
+            game: "steam:1030300",
+            game_dir: &self.game,
+            community: self.community,
+        };
+        installer
+            .install_own_file(&mut self.state, &target, path, |_| {})
+            .await
+    }
+
+    /// The community's most downloaded packages, in this order.
+    async fn top(&mut self, ids: &[&str]) {
+        let results: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let (namespace, name) = id.split_once('-').unwrap();
+                serde_json::json!({
+                    "namespace": namespace, "name": name, "description": "", "icon_url": null,
+                    "download_count": 10, "last_updated": "2026-01-01T00:00:00Z"
+                })
+            })
+            .collect();
+        let body = serde_json::json!({ "count": ids.len(), "next": null, "results": results });
+        self.server
+            .mock("GET", format!("/api/cyberstorm/listing/{}/", self.community).as_str())
+            .match_query(mockito::Matcher::Any)
+            .with_body(body.to_string())
+            .create_async()
+            .await;
+    }
+
+    /// A file of the player's, outside the game.
+    fn own_file(&self, name: &str, content: &[u8]) -> PathBuf {
+        let dir = self.game.parent().unwrap().join("mine");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        fs::write(&path, content).unwrap();
+        path
+    }
+}
+
+#[tokio::test]
+async fn a_lone_plugin_installs_with_the_loader() {
+    let mut w = World::new().await;
+    w.publish(LOADER, "1.0.3", &[], loader_zip()).await;
+    // A mod first, then the game's own pack, then BepInEx's generic one.
+    w.top(&[KNIGHT, LOADER, "BepInEx-BepInExPack"]).await;
+    let dll = w.own_file("MyPlugin.dll", b"build 1");
+
+    let mods = w.install_own(&dll).await.unwrap();
+
+    assert_eq!(
+        fs::read(w.game.join("BepInEx/plugins/file-myplugin/MyPlugin.dll")).unwrap(),
+        b"build 1"
+    );
+    assert!(w.game.join("BepInEx/core/BepInEx.dll").is_file(), "the loader comes with it");
+    let mine = mods.iter().find(|m| m.id == "file-myplugin").unwrap();
+    assert_eq!((mine.name.as_str(), mine.source.as_str()), ("MyPlugin", "file"));
+    assert!(mine.explicit && mine.enabled);
+    let loader = mods.iter().find(|m| m.id == LOADER).unwrap();
+    assert!(!loader.explicit, "the loader is there for the plugin");
+    assert!(!mods.iter().any(|m| m.id == "BepInEx-BepInExPack"), "the game's own pack, not the generic one");
+    assert!(dll.is_file(), "the player's file stays where it is");
+}
+
+#[tokio::test]
+async fn the_same_name_again_is_an_update_and_the_old_build_is_kept() {
+    let mut w = World::new().await;
+    w.publish(LOADER, "1.0.3", &[], loader_zip()).await;
+    w.top(&[LOADER]).await;
+    let dll = w.own_file("MyPlugin.dll", b"build 1");
+    w.install_own(&dll).await.unwrap();
+
+    fs::write(&dll, b"build 2").unwrap();
+    let mods = w.install_own(&dll).await.unwrap();
+
+    assert_eq!(
+        fs::read(w.game.join("BepInEx/plugins/file-myplugin/MyPlugin.dll")).unwrap(),
+        b"build 2"
+    );
+    assert_eq!(mods.iter().filter(|m| m.id == "file-myplugin").count(), 1);
+    let mine = w.state.get("steam:1030300", "file-myplugin").unwrap().unwrap();
+    assert_eq!(mine.previous_versions.len(), 1, "build 1 is kept to go back to it");
+}
+
+#[tokio::test]
+async fn an_archive_is_placed_like_a_thunderstore_package() {
+    let mut w = World::new().await;
+    w.publish(LOADER, "1.0.3", &[], loader_zip()).await;
+    w.install(LOADER).await.0.unwrap();
+    let archive = w.own_file(
+        "Cool Mod.zip",
+        &zip_bytes(&[
+            ("plugins/CoolMod.dll", b"cool"),
+            ("config/com.me.cool.cfg", b"Speed = 1"),
+            ("manifest.json", b"{}"),
+        ]),
+    );
+
+    w.install_own(&archive).await.unwrap();
+
+    assert!(w.game.join("BepInEx/plugins/file-cool-mod/CoolMod.dll").is_file());
+    assert!(w.game.join("BepInEx/config/com.me.cool.cfg").is_file());
+    assert!(!w.game.join("BepInEx/plugins/file-cool-mod/manifest.json").exists());
+}
+
+#[tokio::test]
+async fn no_loader_found_changes_nothing() {
+    let mut w = World::new().await;
+    w.top(&[KNIGHT]).await;
+    let before = snapshot(&w.game);
+    let dll = w.own_file("MyPlugin.dll", b"build 1");
+
+    let error = w.install_own(&dll).await.unwrap_err();
+
+    assert!(matches!(error, InstallError::NoLoader), "{error}");
+    assert_eq!(snapshot(&w.game), before);
+}
+
+#[tokio::test]
+async fn a_program_is_not_a_mod() {
+    let mut w = World::new().await;
+    w.publish(LOADER, "1.0.3", &[], loader_zip()).await;
+    w.top(&[LOADER]).await;
+    let before = snapshot(&w.game);
+    let exe = w.own_file("Trainer.exe", b"MZ");
+
+    let error = w.install_own(&exe).await.unwrap_err();
+
+    assert!(matches!(error, InstallError::NotAMod { .. }), "{error}");
+    assert_eq!(snapshot(&w.game), before, "the loader installed for it is rolled back too");
+    assert!(w.state.list("steam:1030300").unwrap().is_empty());
+}

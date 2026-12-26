@@ -902,6 +902,7 @@ pub fn run() {
             mods::switch_mod_profile,
             mods::rename_mod_profile,
             mods::delete_mod_profile,
+            mods::open_mods_folder,
             mods::mod_configs,
             mods::read_mod_config,
             mods::set_mod_config,

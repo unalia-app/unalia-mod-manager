@@ -15,6 +15,7 @@
 - **Finds your games.** Reads your Steam libraries in a second. Games outside Steam (GOG, Epic, standalone) can be added by picking their folder, and added to Steam for its overlay.
 - **Helps you find mods.** Search a game's mods, filter them by category and sort them. Mods marked as adult content have their images blurred, and Settings picks how strongly.
 - **Installs in one click.** The mod, its dependencies and the loader or framework it needs (BepInEx, UE4SS, RED4ext…), in the right order.
+- **Takes your own mods too.** Drop a mod's archive or your own plugin (`.dll`) on a BepInEx game: it installs with the loader, and dropping a new build under the same name updates it. "Open folder" opens `BepInEx/plugins`.
 - **Plays well with friends.** Share your mod list with a code: they paste it, get the same mods, and launch the game from Steam as usual.
 - **Lets you change your mind.** Turn a mod off without uninstalling it, remove it with an Undo, go back to a previous version without downloading it again.
 - **Keeps you up to date, on your terms.** Updates are shown, never forced: a working setup stays working. Mods their author deprecated or removed are flagged.

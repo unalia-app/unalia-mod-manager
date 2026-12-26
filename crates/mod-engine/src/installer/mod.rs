@@ -10,7 +10,7 @@ mod nexus;
 mod profiles;
 mod variants;
 
-pub use local::LocalFile;
+pub use local::{LocalFile, local_file};
 pub use nexus::{NexusFile, NexusInstall, available_updates_nexus};
 pub use profiles::{
     DEFAULT_PROFILE, create_profile, delete_profile, profiles, rename_profile, resume_switches, switch_profile,
@@ -185,6 +185,8 @@ pub enum InstallError {
     Source(#[from] SourceError),
     #[error(transparent)]
     State(#[from] StateError),
+    #[error("Unalia couldn't find the loader this game's mods need")]
+    NoLoader,
     #[error("BepInEx is already installed in this game outside Unalia")]
     LoaderPresent,
     #[error("other mods still need the loader: remove them first")]
@@ -303,11 +305,28 @@ impl<S: ModSource> Installer<'_, S> {
         on_progress(Progress::Resolving);
         let existing = state.list(target.game)?;
         let plan = self.plan(&installed_of(&existing), target, mod_id).await?;
+        self.run_plan(state, target, &existing, &plan.steps, None, mod_id, on_progress)
+            .await
+    }
 
-        let total = plan.steps.len();
-        let mut held = holders(&existing);
+    /// Installs the steps of a plan, then `own`, a file of the player's
+    /// already stored, as a single transaction. `mod_id`: the mod the user
+    /// asked for.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_plan(
+        &self,
+        state: &mut State,
+        target: &Target<'_>,
+        existing: &[InstalledMod],
+        steps: &[PlanStep],
+        own: Option<Package>,
+        mod_id: &str,
+        mut on_progress: impl FnMut(Progress),
+    ) -> Result<Vec<InstalledMod>, InstallError> {
+        let total = steps.len() + usize::from(own.is_some());
+        let mut held = holders(existing);
         let mut done: Vec<Done> = Vec::new();
-        for (index, step) in plan.steps.iter().enumerate() {
+        for (index, step) in steps.iter().enumerate() {
             if let Err(error) = self.check_cancel() {
                 rollback(&self.paths.store(), target.game_dir, &done);
                 return Err(error);
@@ -335,6 +354,26 @@ impl<S: ModSource> Installer<'_, S> {
                 }
             }
         }
+        if let Some(package) = own {
+            let mut previous = existing.iter().find(|m| m.id == package.id).cloned();
+            let result = match self.check_cancel() {
+                Ok(()) => {
+                    self.install_own(target, package, total - 1, total, previous.as_mut(), &mut held, &mut on_progress)
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(mut record) => {
+                    record.source = local::FILE_SOURCE.to_owned();
+                    done.push(Done { record, previous })
+                }
+                Err(error) => {
+                    rollback(&self.paths.store(), target.game_dir, &done);
+                    return Err(error);
+                }
+            }
+        }
 
         let replaced = replaced(&done);
         let mut records: Vec<InstalledMod> = done
@@ -351,7 +390,7 @@ impl<S: ModSource> Installer<'_, S> {
                 record
             })
             .collect();
-        rank_new(state, &mut records, &existing)?;
+        rank_new(state, &mut records, existing)?;
         state.save_all(&records)?;
         keep_replaced(state, self.paths, &replaced)?;
         settle(state, self.paths, target.game, target.game_dir)?;
@@ -430,6 +469,46 @@ impl<S: ModSource> Installer<'_, S> {
             loader_root,
         };
         // Last chance to cancel: after this, the game is modified.
+        self.check_cancel()?;
+        deploy_package(&self.paths.store(), target, fetched, previous, held)
+    }
+
+    /// A file of the player's, stored by `install_own_file`: placed by the
+    /// game's rules, like a package of the source.
+    #[allow(clippy::too_many_arguments)]
+    async fn install_own(
+        &self,
+        target: &Target<'_>,
+        package: Package,
+        index: usize,
+        total: usize,
+        previous: Option<&mut InstalledMod>,
+        held: &mut Holders,
+        on_progress: &mut impl FnMut(Progress),
+    ) -> Result<InstalledMod, InstallError> {
+        let (key, manifest) = self
+            .fetch_package(target, &package, index, total, on_progress)
+            .await?;
+        let files = files_of(&manifest);
+        let placements = self
+            .loader_for(target.community)
+            .place(&package.id, &PackageKind::Mod, &files);
+        if placements.is_empty() {
+            return Err(match NotAMod::of(&files) {
+                Some(kind) => InstallError::NotAMod {
+                    name: package.name,
+                    kind,
+                },
+                None => InstallError::NothingToInstall(package.name),
+            });
+        }
+        let fetched = Fetched {
+            package,
+            key,
+            manifest,
+            placements,
+            loader_root: None,
+        };
         self.check_cancel()?;
         deploy_package(&self.paths.store(), target, fetched, previous, held)
     }
