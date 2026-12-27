@@ -13146,7 +13146,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ### ISC
 
-Used by: semver 7.8.5.
+Used by: semver 7.8.6.
 
 ```text
 The ISC License
