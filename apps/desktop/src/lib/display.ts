@@ -7,11 +7,12 @@ import { useSyncExternalStore } from "react";
  * Interface size: like a browser zoom, everything grows (text, spacing,
  * icons). `auto` starts from the screen resolution: 100% up to 2K, like
  * Unalia in a browser; enlarged only on a 4K screen set to 100% in
- * Windows, where everything would be tiny.
+ * Windows, where everything would be tiny. Below 100%: more fits on a
+ * small screen.
  */
-export type InterfaceSize = "auto" | 1 | 1.1 | 1.25 | 1.5;
+export type InterfaceSize = "auto" | 0.9 | 0.95 | 1 | 1.1 | 1.25 | 1.5;
 
-export const SIZES: InterfaceSize[] = ["auto", 1, 1.1, 1.25, 1.5];
+export const SIZES: InterfaceSize[] = ["auto", 0.9, 0.95, 1, 1.1, 1.25, 1.5];
 
 const KEY = "modalia.interfaceSize";
 
