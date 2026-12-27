@@ -36,12 +36,21 @@ export function Segmented<T extends string>({
 
 	useLayoutEffect(() => {
 		const el = refs.current.get(value);
-		if (!el) return;
-		const measure = () => setIndicator({ x: el.offsetLeft, width: el.offsetWidth });
+		const list = el?.parentElement;
+		if (!el || !list) return;
+		// Fractional pixels: `offsetLeft` rounds, and the indicator drifts at
+		// some interface sizes.
+		const measure = () => {
+			const box = list.getBoundingClientRect();
+			const tab = el.getBoundingClientRect();
+			setIndicator({ x: tab.left - box.left - list.clientLeft, width: tab.width });
+		};
 		measure();
-		// Labels change width when the font finishes loading.
+		// Labels change width when the font finishes loading, or the interface
+		// size changes: any of them moves the active one.
 		const observer = new ResizeObserver(measure);
-		observer.observe(el);
+		observer.observe(list);
+		for (const tab of refs.current.values()) observer.observe(tab);
 		return () => observer.disconnect();
 	}, [value, items]);
 
